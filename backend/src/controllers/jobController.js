@@ -1,0 +1,53 @@
+const { validateCreateJobInput } = require("../utils/jobValidator");
+const { AppError } = require("../utils/errors");
+const jobService = require("../services/jobService");
+
+async function createJob(req, res) {
+  const { valid, errors, data } = validateCreateJobInput(req.body, req.headers);
+  if (!valid) {
+    throw new AppError("Validation failed", 400, errors);
+  }
+
+  const { job, created } = await jobService.createJob(data);
+  if (created) {
+    return res.status(201).json({ data: job });
+  }
+
+  return res.status(200).json({ data: job, idempotentReplay: true });
+}
+
+async function listJobs(req, res) {
+  const { status, type, priority, page, limit } = req.query;
+  const { jobs, pagination } = await jobService.listJobs({
+    status,
+    type,
+    priority,
+    page,
+    limit,
+  });
+
+  return res.status(200).json({ data: jobs, pagination });
+}
+
+async function getJobById(req, res) {
+  const job = await jobService.getJobById(req.params.id);
+  return res.status(200).json({ data: job });
+}
+
+async function cancelJob(req, res) {
+  const job = await jobService.cancelJob(req.params.id);
+  return res.status(200).json({ data: job });
+}
+
+async function getJobAttempts(req, res) {
+  const attempts = await jobService.getJobAttempts(req.params.id);
+  return res.status(200).json({ data: attempts });
+}
+
+module.exports = {
+  createJob,
+  listJobs,
+  getJobById,
+  cancelJob,
+  getJobAttempts,
+};

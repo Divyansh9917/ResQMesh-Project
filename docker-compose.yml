@@ -57,6 +57,44 @@ services:
     networks:
       - resqmesh-net
 
+  scheduler:
+    build: ./scheduler
+    container_name: resqmesh-scheduler
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      - MONGO_URI=mongodb://mongodb:27017/resqmesh?replicaSet=rs0
+      - MONGO_DB_NAME=resqmesh
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - SCHEDULER_POLL_INTERVAL_MS=500
+      - SCHEDULER_BATCH_SIZE=10
+      - MAX_PENDING_INFLIGHT=100
+    networks:
+      - resqmesh-net
+    restart: unless-stopped
+    stop_grace_period: 10s
+
+  worker:
+    build: ./worker
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      - MONGO_URI=mongodb://mongodb:27017/resqmesh?replicaSet=rs0
+      - MONGO_DB_NAME=resqmesh
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+    networks:
+      - resqmesh-net
+    restart: unless-stopped
+    stop_grace_period: 15s
+
 networks:
   resqmesh-net:
     driver: bridge
