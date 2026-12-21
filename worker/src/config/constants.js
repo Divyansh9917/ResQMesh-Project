@@ -23,12 +23,16 @@ const WORKER_STATUS = {
 };
 
 const JOB_STREAM = "resqmesh:jobs:stream";
+const DLQ_STREAM = "resqmesh:jobs:dlq";
 const WORKER_GROUP = "resqmesh-workers";
+const EFFECT_KEY_PREFIX = "resqmesh:effect:";
 
 module.exports = {
   COLLECTIONS,
   JOB_STATUS,
   WORKER_STATUS,
   JOB_STREAM,
+  DLQ_STREAM,
   WORKER_GROUP,
+  EFFECT_KEY_PREFIX,
 };

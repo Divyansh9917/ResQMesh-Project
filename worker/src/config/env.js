@@ -13,4 +13,9 @@ module.exports = {
   redisPort: parseInt(process.env.REDIS_PORT, 10) || 6379,
   workerId: process.env.WORKER_ID || `worker-${os.hostname()}`,
   blockMs: parseInt(process.env.BLOCK_MS, 10) || 2000,
+  heartbeatIntervalMs: parseInt(process.env.HEARTBEAT_INTERVAL_MS, 10) || 3000,
+  jobLeaseMs: parseInt(process.env.JOB_LEASE_MS, 10) || 12000,
+  retryBaseDelayMs: parseInt(process.env.RETRY_BASE_DELAY_MS, 10) || 1000,
+  retryMaxDelayMs: parseInt(process.env.RETRY_MAX_DELAY_MS, 10) || 10000,
+  effectTtlSeconds: parseInt(process.env.EFFECT_TTL_SECONDS, 10) || 86400,
 };

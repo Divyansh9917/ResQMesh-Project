@@ -44,10 +44,16 @@ async function getJobAttempts(req, res) {
   return res.status(200).json({ data: attempts });
 }
 
+async function getDlqEntries(req, res) {
+  const result = await jobService.getDlqEntries({ limit: req.query.limit });
+  return res.status(200).json({ data: result });
+}
+
 module.exports = {
   createJob,
   listJobs,
   getJobById,
   cancelJob,
   getJobAttempts,
+  getDlqEntries,
 };

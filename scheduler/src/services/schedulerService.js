@@ -1,8 +1,10 @@
-const { getDB } = require("../config/db");
+const { getDB, getClient } = require("../config/db");
 const { redisClient } = require("../config/redis");
 const {
   COLLECTIONS,
   JOB_STATUS,
+  OUTBOX_STATUS,
+  OUTBOX_EVENT_TYPES,
   JOB_STREAM,
   WORKER_GROUP,
 } = require("../config/constants");
@@ -29,46 +31,92 @@ async function getInflightPendingCount() {
   return Number(summary[0]) || 0;
 }
 
-async function claimNextEligibleJob() {
+async function claimJobWithOutbox() {
+  const db = getDB();
+  const jobs = db.collection(COLLECTIONS.JOBS);
+  const outboxEvents = db.collection(COLLECTIONS.OUTBOX_EVENTS);
+  const session = getClient().startSession();
   const now = new Date();
-  return getDB()
-    .collection(COLLECTIONS.JOBS)
-    .findOneAndUpdate(
-      {
-        status: JOB_STATUS.PENDING,
-        scheduledAt: { $lte: now },
-      },
-      {
-        $set: {
-          status: JOB_STATUS.QUEUED,
-          queuedAt: now,
-          updatedAt: now,
-        },
-      },
-      {
-        sort: { priority: -1, createdAt: 1 },
-        returnDocument: "after",
-      }
-    );
-}
+  let claimedJob = null;
 
-async function revertJobToPending(jobId) {
-  await getDB()
-    .collection(COLLECTIONS.JOBS)
-    .updateOne(
-      { _id: jobId, status: JOB_STATUS.QUEUED },
-      {
-        $set: { status: JOB_STATUS.PENDING, updatedAt: new Date() },
-        $unset: { queuedAt: "" },
-      }
-    );
+  try {
+    await session.withTransaction(async () => {
+      const previous = await jobs.findOneAndUpdate(
+        {
+          status: { $in: [JOB_STATUS.PENDING, JOB_STATUS.RETRYING] },
+          scheduledAt: { $lte: now },
+        },
+        {
+          $set: {
+            status: JOB_STATUS.QUEUED,
+            queuedAt: now,
+            updatedAt: now,
+          },
+        },
+        {
+          sort: { priority: -1, createdAt: 1 },
+          returnDocument: "before",
+          session,
+        }
+      );
+
+      if (!previous) return;
+
+      await outboxEvents.insertOne(
+        {
+          aggregateId: previous._id.toString(),
+          eventType: OUTBOX_EVENT_TYPES.JOB_DISPATCH_REQUESTED,
+          payload: {
+            jobId: previous._id.toString(),
+            type: previous.type,
+            priority: previous.priority,
+            attempt: previous.attempts || 0,
+          },
+          status: OUTBOX_STATUS.PENDING,
+          publishAttempts: 0,
+          lastError: null,
+          streamId: null,
+          createdAt: now,
+          publishedAt: null,
+        },
+        { session }
+      );
+
+      claimedJob = {
+        ...previous,
+        previousStatus: previous.status,
+      };
+    });
+
+    return claimedJob;
+  } finally {
+    await session.endSession();
+  }
 }
 
 async function dispatchBatch(batchSize, maxPendingInflight) {
-  const inflight = await getInflightPendingCount();
-  if (inflight >= maxPendingInflight) {
+  let redisPending = 0;
+  try {
+    redisPending = await getInflightPendingCount();
+  } catch (err) {
     console.warn(
-      `[Scheduler] Backpressure active: inflight pending=${inflight} >= max=${maxPendingInflight}. Skipping dispatch tick.`
+      "[Scheduler] Redis unavailable; pausing dispatch until Redis recovers:",
+      err.message
+    );
+    return { dispatched: 0, pausedRedisDown: true };
+  }
+
+  const outboxPending = await getDB()
+    .collection(COLLECTIONS.OUTBOX_EVENTS)
+    .countDocuments({
+      status: OUTBOX_STATUS.PENDING,
+      eventType: OUTBOX_EVENT_TYPES.JOB_DISPATCH_REQUESTED,
+    });
+
+  const totalInflight = redisPending + outboxPending;
+  if (totalInflight >= maxPendingInflight) {
+    console.warn(
+      `[Scheduler] Backpressure active: inflight=${totalInflight} (redisPending=${redisPending}, outboxPending=${outboxPending}) >= max=${maxPendingInflight}. Skipping dispatch tick.`
     );
     return { dispatched: 0, skippedBackpressure: true };
   }
@@ -76,50 +124,21 @@ async function dispatchBatch(batchSize, maxPendingInflight) {
   let dispatched = 0;
 
   for (let i = 0; i < batchSize; i++) {
-    const job = await claimNextEligibleJob();
+    const job = await claimJobWithOutbox();
     if (!job) break;
 
-    try {
-      const streamId = await redisClient.xadd(
-        JOB_STREAM,
-        "*",
-        "jobId",
-        job._id.toString(),
-        "type",
-        String(job.type),
-        "priority",
-        String(job.priority),
-        "attempt",
-        String(job.attempts || 0),
-        "publishedAt",
-        new Date().toISOString()
-      );
-      dispatched += 1;
-      console.log(
-        `[Scheduler] Dispatched job ${job._id} (type=${job.type}, priority=${job.priority}) -> streamId=${streamId}`
-      );
-    } catch (err) {
-      console.error(
-        `[Scheduler] Failed to publish job ${job._id} to Redis Stream. Reverting to pending:`,
-        err.message
-      );
-      await revertJobToPending(job._id).catch((revertErr) => {
-        console.error(
-          `[Scheduler] Failed to revert job ${job._id} to pending:`,
-          revertErr.message
-        );
-      });
-      break;
-    }
+    dispatched += 1;
+    console.log(
+      `[Scheduler] Queued job ${job._id} via outbox (type=${job.type}, priority=${job.priority}, prevStatus=${job.previousStatus})`
+    );
   }
 
-  return { dispatched, skippedBackpressure: false };
+  return { dispatched, skippedBackpressure: false, pausedRedisDown: false };
 }
 
 module.exports = {
   ensureConsumerGroup,
   getInflightPendingCount,
-  claimNextEligibleJob,
-  revertJobToPending,
+  claimJobWithOutbox,
   dispatchBatch,
 };

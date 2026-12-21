@@ -13,4 +13,11 @@ module.exports = {
   pollIntervalMs: parseInt(process.env.SCHEDULER_POLL_INTERVAL_MS, 10) || 1000,
   batchSize: parseInt(process.env.SCHEDULER_BATCH_SIZE, 10) || 10,
   maxPendingInflight: parseInt(process.env.MAX_PENDING_INFLIGHT, 10) || 100,
+  heartbeatTimeoutMs: parseInt(process.env.HEARTBEAT_TIMEOUT_MS, 10) || 10000,
+  recoveryIntervalMs: parseInt(process.env.RECOVERY_INTERVAL_MS, 10) || 3000,
+  pelClaimIdleMs: parseInt(process.env.PEL_CLAIM_IDLE_MS, 10) || 15000,
+  recoveryLockTtlMs: parseInt(process.env.RECOVERY_LOCK_TTL_MS, 10) || 5000,
+  outboxPollIntervalMs: parseInt(process.env.OUTBOX_POLL_INTERVAL_MS, 10) || 500,
+  outboxBatchSize: parseInt(process.env.OUTBOX_BATCH_SIZE, 10) || 20,
+  outboxLockTtlMs: parseInt(process.env.OUTBOX_LOCK_TTL_MS, 10) || 5000,
 };

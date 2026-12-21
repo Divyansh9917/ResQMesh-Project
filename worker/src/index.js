@@ -2,7 +2,11 @@ const env = require("./config/env");
 const { JOB_STREAM, WORKER_GROUP } = require("./config/constants");
 const { connectDB, closeDB } = require("./config/db");
 const { createRedisClient } = require("./config/redis");
-const { registerWorker, markWorkerStopped } = require("./services/workerRegistry");
+const {
+  registerWorker,
+  sendHeartbeat,
+  markWorkerStopped,
+} = require("./services/workerRegistry");
 const { processMessage } = require("./services/jobProcessor");
 
 function parseStreamFields(fieldsArray) {
@@ -29,9 +33,12 @@ async function ensureConsumerGroup(cmdRedis) {
 }
 
 async function main() {
-  const { workerId, blockMs } = env;
+  const { workerId, blockMs, heartbeatIntervalMs, jobLeaseMs } = env;
+  const activeJobRef = { current: null };
   let isShuttingDown = false;
   let shutdownPromise = null;
+  let heartbeatTimer = null;
+  let heartbeatInFlight = null;
 
   await connectDB();
   console.log(`[Worker ${workerId}] Connected to MongoDB`);
@@ -45,7 +52,29 @@ async function main() {
   console.log(`[Worker ${workerId}] Connected to Redis and verified stream group`);
 
   await registerWorker(workerId);
-  console.log(`[Worker ${workerId}] Registered as active. Waiting for jobs...`);
+  console.log(
+    `[Worker ${workerId}] Registered as active (heartbeat=${heartbeatIntervalMs}ms, lease=${jobLeaseMs}ms). Waiting for jobs...`
+  );
+
+  // Non-overlapping periodic heartbeat & fenced lease renewal loop.
+  function scheduleHeartbeat() {
+    if (isShuttingDown) return;
+    heartbeatTimer = setTimeout(async () => {
+      if (isShuttingDown) return;
+      heartbeatInFlight = sendHeartbeat({
+        workerId,
+        activeJob: activeJobRef.current,
+        jobLeaseMs,
+      }).catch((err) => {
+        console.error(`[Worker ${workerId}] Heartbeat error:`, err.message);
+      });
+      await heartbeatInFlight;
+      heartbeatInFlight = null;
+      scheduleHeartbeat();
+    }, heartbeatIntervalMs);
+  }
+
+  scheduleHeartbeat();
 
   async function runLoop() {
     while (!isShuttingDown) {
@@ -68,7 +97,14 @@ async function main() {
         for (const [, entries] of response) {
           for (const [messageId, fieldsArray] of entries) {
             const data = parseStreamFields(fieldsArray);
-            await processMessage({ workerId, messageId, data, cmdRedis });
+            await processMessage({
+              workerId,
+              messageId,
+              data,
+              cmdRedis,
+              activeJobRef,
+              jobLeaseMs,
+            });
           }
         }
       } catch (err) {
@@ -88,8 +124,16 @@ async function main() {
       `[Worker ${workerId}] Shutdown signal received (${signal}). Finishing active job...`
     );
 
+    if (heartbeatTimer) {
+      clearTimeout(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+
     shutdownPromise = (async () => {
       await loopPromise;
+      if (heartbeatInFlight) {
+        await heartbeatInFlight;
+      }
 
       await markWorkerStopped(workerId).catch((err) => {
         console.error(

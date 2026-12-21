@@ -21,6 +21,13 @@ function getDB() {
   return db;
 }
 
+function getClient() {
+  if (!client) {
+    throw new Error("Database client not connected. Call connectDB() first.");
+  }
+  return client;
+}
+
 async function closeDB() {
   if (client) {
     await client.close();
@@ -32,5 +39,6 @@ async function closeDB() {
 module.exports = {
   connectDB,
   getDB,
+  getClient,
   closeDB,
 };

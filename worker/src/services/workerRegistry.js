@@ -1,5 +1,5 @@
 const { getDB } = require("../config/db");
-const { COLLECTIONS, WORKER_STATUS } = require("../config/constants");
+const { COLLECTIONS, JOB_STATUS, WORKER_STATUS } = require("../config/constants");
 
 async function registerWorker(workerId) {
   const now = new Date();
@@ -37,6 +37,48 @@ async function setWorkerCurrentJob(workerId, jobId) {
     );
 }
 
+async function sendHeartbeat({ workerId, activeJob, jobLeaseMs }) {
+  const db = getDB();
+  const now = new Date();
+
+  const tasks = [
+    db.collection(COLLECTIONS.WORKERS).updateOne(
+      { workerId },
+      {
+        $set: {
+          status: WORKER_STATUS.ACTIVE,
+          lastHeartbeatAt: now,
+          currentJobId: activeJob ? activeJob.jobId : null,
+          updatedAt: now,
+        },
+      },
+      { upsert: true }
+    ),
+  ];
+
+  // Fenced lease renewal: only extend if this worker still owns the exact attempt.
+  if (activeJob) {
+    tasks.push(
+      db.collection(COLLECTIONS.JOBS).updateOne(
+        {
+          _id: activeJob.jobId,
+          status: JOB_STATUS.RUNNING,
+          workerId,
+          attempts: activeJob.attemptNumber,
+        },
+        {
+          $set: {
+            leaseExpiresAt: new Date(Date.now() + jobLeaseMs),
+            updatedAt: now,
+          },
+        }
+      )
+    );
+  }
+
+  await Promise.all(tasks);
+}
+
 async function markWorkerStopped(workerId) {
   const now = new Date();
   await getDB()
@@ -56,5 +98,6 @@ async function markWorkerStopped(workerId) {
 module.exports = {
   registerWorker,
   setWorkerCurrentJob,
+  sendHeartbeat,
   markWorkerStopped,
 };

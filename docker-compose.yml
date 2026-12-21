@@ -73,6 +73,12 @@ services:
       - SCHEDULER_POLL_INTERVAL_MS=500
       - SCHEDULER_BATCH_SIZE=10
       - MAX_PENDING_INFLIGHT=100
+      - HEARTBEAT_TIMEOUT_MS=10000
+      - RECOVERY_INTERVAL_MS=3000
+      - PEL_CLAIM_IDLE_MS=15000
+      - OUTBOX_POLL_INTERVAL_MS=500
+      - OUTBOX_BATCH_SIZE=20
+      - OUTBOX_LOCK_TTL_MS=5000
     networks:
       - resqmesh-net
     restart: unless-stopped
@@ -90,6 +96,11 @@ services:
       - MONGO_DB_NAME=resqmesh
       - REDIS_HOST=redis
       - REDIS_PORT=6379
+      - HEARTBEAT_INTERVAL_MS=3000
+      - JOB_LEASE_MS=12000
+      - RETRY_BASE_DELAY_MS=1000
+      - RETRY_MAX_DELAY_MS=10000
+      - EFFECT_TTL_SECONDS=86400
     networks:
       - resqmesh-net
     restart: unless-stopped

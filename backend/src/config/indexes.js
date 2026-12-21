@@ -14,6 +14,10 @@ async function ensureIndexes() {
       name: "idx_jobs_status_scheduledAt",
     },
     {
+      key: { status: 1, leaseExpiresAt: 1 },
+      name: "idx_jobs_status_leaseExpiresAt",
+    },
+    {
       key: { idempotencyKey: 1 },
       name: "idx_jobs_idempotencyKey_unique",
       unique: true,

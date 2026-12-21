@@ -1,10 +1,14 @@
 const { ObjectId } = require("mongodb");
-const { getDB } = require("../config/db");
+const { getDB, getClient } = require("../config/db");
+const { redisClient } = require("../config/redis");
+const { DLQ_STREAM } = require("../config/streamConstants");
+const { parseStreamFields } = require("./streamService");
 const {
   COLLECTIONS,
   JOB_STATUS,
   CANCELLABLE_STATUSES,
   ALLOWED_JOB_TYPES,
+  OUTBOX_STATUS,
 } = require("../models/constants");
 const { AppError } = require("../utils/errors");
 
@@ -52,9 +56,38 @@ async function createJob(validatedData) {
     doc.idempotencyKey = validatedData.idempotencyKey;
   }
 
+  const db = getDB();
+  const outboxEvents = db.collection(COLLECTIONS.OUTBOX_EVENTS);
+  const session = getClient().startSession();
+  let insertedJob = null;
+
   try {
-    const result = await jobs.insertOne(doc);
-    return { job: { _id: result.insertedId, ...doc }, created: true };
+    await session.withTransaction(async () => {
+      const insertResult = await jobs.insertOne(doc, { session });
+      insertedJob = { ...doc, _id: insertResult.insertedId };
+
+      await outboxEvents.insertOne(
+        {
+          aggregateId: insertResult.insertedId.toString(),
+          eventType: "JOB_CREATED",
+          payload: {
+            jobId: insertResult.insertedId.toString(),
+            type: insertedJob.type,
+            priority: insertedJob.priority,
+            scheduledAt: insertedJob.scheduledAt.toISOString(),
+          },
+          status: OUTBOX_STATUS.PENDING,
+          publishAttempts: 0,
+          lastError: null,
+          streamId: null,
+          createdAt: now,
+          publishedAt: null,
+        },
+        { session }
+      );
+    });
+
+    return { job: insertedJob, created: true };
   } catch (err) {
     if (err.code === 11000 && validatedData.idempotencyKey) {
       const existing = await jobs.findOne({
@@ -65,6 +98,8 @@ async function createJob(validatedData) {
       }
     }
     throw err;
+  } finally {
+    await session.endSession();
   }
 }
 
@@ -178,10 +213,52 @@ async function getJobAttempts(id) {
     .toArray();
 }
 
+async function getDlqEntries({ limit = 50 } = {}) {
+  const resolvedLimit =
+    limit !== undefined && limit !== "" ? parseInt(limit, 10) : 50;
+  if (!Number.isInteger(resolvedLimit) || resolvedLimit < 1) {
+    throw new AppError("limit must be a positive integer", 400);
+  }
+  const safeLimit = Math.min(resolvedLimit, 200);
+
+  const [streamCount, rawEntries, failedJobs] = await Promise.all([
+    redisClient.xlen(DLQ_STREAM),
+    redisClient.xrevrange(DLQ_STREAM, "+", "-", "COUNT", safeLimit),
+    getDB()
+      .collection(COLLECTIONS.JOBS)
+      .find({ status: JOB_STATUS.FAILED })
+      .sort({ updatedAt: -1 })
+      .limit(safeLimit)
+      .toArray(),
+  ]);
+
+  const entries = (rawEntries || []).map(([streamId, fieldsArray]) => {
+    const f = parseStreamFields(fieldsArray);
+    return {
+      streamId,
+      jobId: f.jobId || null,
+      type: f.type || null,
+      attempts: f.attempts !== undefined ? Number(f.attempts) : null,
+      maxAttempts: f.maxAttempts !== undefined ? Number(f.maxAttempts) : null,
+      reason: f.reason || null,
+      error: f.error || null,
+      workerId: f.workerId || null,
+      failedAt: f.failedAt || null,
+    };
+  });
+
+  return {
+    streamCount: Number(streamCount) || 0,
+    entries,
+    failedJobs,
+  };
+}
+
 module.exports = {
   createJob,
   listJobs,
   getJobById,
   cancelJob,
   getJobAttempts,
+  getDlqEntries,
 };
