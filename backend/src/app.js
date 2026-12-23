@@ -3,6 +3,7 @@ const cors = require("cors");
 const { pingDB } = require("./config/db");
 const { pingRedis } = require("./config/redis");
 const jobRoutes = require("./routes/jobRoutes");
+const systemRoutes = require("./routes/systemRoutes");
 const { errorHandler } = require("./middleware/errorHandler");
 
 const app = express();
@@ -43,6 +44,7 @@ app.get("/health", async (req, res) => {
 });
 
 app.use("/api/jobs", jobRoutes);
+app.use("/api", systemRoutes);
 
 app.use((req, res) => {
   res.status(404).json({ error: "Route not found" });

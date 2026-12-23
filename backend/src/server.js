@@ -1,11 +1,14 @@
+const http = require("http");
 const app = require("./app");
 const env = require("./config/env");
 const { connectDB, closeDB } = require("./config/db");
 const { ensureIndexes } = require("./config/indexes");
 const { pingRedis, closeRedis } = require("./config/redis");
 const { ensureConsumerGroup } = require("./services/streamService");
+const { initRealtime, stopRealtime } = require("./services/realtimeService");
 
 let server;
+let shuttingDown = false;
 
 async function start() {
   try {
@@ -20,7 +23,10 @@ async function start() {
     await ensureConsumerGroup();
     console.log("[Redis] Stream and consumer group verified.");
 
-    server = app.listen(env.port, () => {
+    server = http.createServer(app);
+    initRealtime(server);
+
+    server.listen(env.port, () => {
       console.log(`ResQMesh API listening on port ${env.port}`);
     });
   } catch (err) {
@@ -30,10 +36,18 @@ async function start() {
 }
 
 async function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
   console.log(`${signal} received. Shutting down gracefully...`);
+
+  await stopRealtime().catch((err) => {
+    console.error("Error stopping realtime service:", err.message);
+  });
+
   if (server) {
     await new Promise((resolve) => server.close(resolve));
   }
+
   await Promise.allSettled([closeDB(), closeRedis()]);
   process.exit(0);
 }

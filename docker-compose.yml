@@ -48,6 +48,12 @@ services:
       - MONGO_DB_NAME=resqmesh
       - REDIS_HOST=redis
       - REDIS_PORT=6379
+      - FRONTEND_URL=http://localhost:3000
+      - AI_PROVIDER=${AI_PROVIDER:-auto}
+      - AI_API_URL=${AI_API_URL:-}
+      - AI_API_KEY=${AI_API_KEY:-}
+      - AI_MODEL=${AI_MODEL:-}
+      - AI_TIMEOUT_MS=${AI_TIMEOUT_MS:-8000}
     depends_on:
       mongodb:
         condition: service_healthy

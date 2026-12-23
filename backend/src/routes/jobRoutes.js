@@ -9,6 +9,7 @@ router.get("/", jobController.listJobs);
 router.get("/dlq", jobController.getDlqEntries);
 router.get("/:id", jobController.getJobById);
 router.patch("/:id/cancel", jobController.cancelJob);
+router.post("/:id/replay", jobController.replayJob);
 router.get("/:id/attempts", jobController.getJobAttempts);
 
 module.exports = router;

@@ -11,6 +11,7 @@ const {
   OUTBOX_STATUS,
 } = require("../models/constants");
 const { AppError } = require("../utils/errors");
+const { validateCreateJobInput } = require("../utils/jobValidator");
 
 const VALID_STATUSES = Object.values(JOB_STATUS);
 const OBJECT_ID_HEX_RE = /^[0-9a-fA-F]{24}$/;
@@ -254,6 +255,163 @@ async function getDlqEntries({ limit = 50 } = {}) {
   };
 }
 
+async function replayJob(id, options = {}) {
+  const originalObjectId = parseObjectId(id);
+
+  if (options !== null && options !== undefined && (typeof options !== "object" || Array.isArray(options))) {
+    throw new AppError("Replay request body must be a JSON object", 400);
+  }
+  const safeOptions = options || {};
+
+  if (safeOptions.type !== undefined) {
+    throw new AppError("Overriding job type during replay is not allowed", 400);
+  }
+
+  const db = getDB();
+  const jobs = db.collection(COLLECTIONS.JOBS);
+  const outboxEvents = db.collection(COLLECTIONS.OUTBOX_EVENTS);
+  const session = getClient().startSession();
+  let replayResult = null;
+  let requestedIdempotencyKey = null;
+
+  try {
+    await session.withTransaction(async () => {
+      const original = await jobs.findOne({ _id: originalObjectId }, { session });
+      if (!original) {
+        throw new AppError("Job not found", 404);
+      }
+
+      if (original.status !== JOB_STATUS.FAILED) {
+        throw new AppError(
+          `Only failed jobs can be replayed (current status: ${original.status})`,
+          409
+        );
+      }
+
+      const candidate = {
+        type: original.type,
+        payload:
+          safeOptions.payload !== undefined ? safeOptions.payload : original.payload,
+        priority:
+          safeOptions.priority !== undefined
+            ? safeOptions.priority
+            : original.priority,
+        maxAttempts:
+          safeOptions.maxAttempts !== undefined
+            ? safeOptions.maxAttempts
+            : original.maxAttempts,
+      };
+
+      if (safeOptions.idempotencyKey !== undefined && safeOptions.idempotencyKey !== null) {
+        candidate.idempotencyKey = safeOptions.idempotencyKey;
+      }
+
+      const { valid, errors, data } = validateCreateJobInput(candidate);
+      if (!valid) {
+        throw new AppError("Validation failed", 400, errors);
+      }
+
+      if (data.idempotencyKey) {
+        requestedIdempotencyKey = data.idempotencyKey;
+        const existingByKey = await jobs.findOne(
+          { idempotencyKey: data.idempotencyKey },
+          { session }
+        );
+        if (existingByKey) {
+          replayResult = {
+            job: existingByKey,
+            created: false,
+            originalJobId: original._id.toString(),
+          };
+          return;
+        }
+      }
+
+      const now = new Date();
+      const newDoc = {
+        type: original.type,
+        payload: data.payload,
+        priority: data.priority,
+        status: JOB_STATUS.PENDING,
+        attempts: 0,
+        maxAttempts: data.maxAttempts,
+        scheduledAt: now,
+        workerId: null,
+        lastError: null,
+        result: null,
+        replayedFromJobId: original._id,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      if (data.idempotencyKey) {
+        newDoc.idempotencyKey = data.idempotencyKey;
+      }
+
+      const insertResult = await jobs.insertOne(newDoc, { session });
+      const newJob = { _id: insertResult.insertedId, ...newDoc };
+
+      await outboxEvents.insertOne(
+        {
+          aggregateId: insertResult.insertedId.toString(),
+          eventType: "JOB_CREATED",
+          payload: {
+            jobId: insertResult.insertedId.toString(),
+            type: newJob.type,
+            priority: newJob.priority,
+            scheduledAt: newJob.scheduledAt.toISOString(),
+            replayedFromJobId: original._id.toString(),
+          },
+          status: OUTBOX_STATUS.PENDING,
+          publishAttempts: 0,
+          lastError: null,
+          streamId: null,
+          createdAt: now,
+          publishedAt: null,
+        },
+        { session }
+      );
+
+      await jobs.updateOne(
+        { _id: original._id },
+        {
+          $set: {
+            lastReplayedJobId: newJob._id,
+            lastReplayedAt: now,
+            updatedAt: now,
+          },
+          $inc: { replayCount: 1 },
+        },
+        { session }
+      );
+
+      replayResult = {
+        job: newJob,
+        created: true,
+        originalJobId: original._id.toString(),
+      };
+    });
+
+    return replayResult;
+  } catch (err) {
+    if (err.code === 11000 && requestedIdempotencyKey) {
+      const existing = await jobs.findOne({
+        idempotencyKey: requestedIdempotencyKey,
+      });
+      if (existing) {
+        return {
+          job: existing,
+          created: false,
+          originalJobId: id,
+        };
+      }
+    }
+    throw err;
+  } finally {
+    await session.endSession();
+  }
+}
+
 module.exports = {
   createJob,
   listJobs,
@@ -261,4 +419,5 @@ module.exports = {
   cancelJob,
   getJobAttempts,
   getDlqEntries,
+  replayJob,
 };

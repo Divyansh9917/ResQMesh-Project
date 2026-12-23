@@ -49,6 +49,35 @@ async function getDlqEntries(req, res) {
   return res.status(200).json({ data: result });
 }
 
+async function replayJob(req, res) {
+  const options =
+    req.body && typeof req.body === "object" && !Array.isArray(req.body)
+      ? { ...req.body }
+      : {};
+
+  if (
+    req.headers["idempotency-key"] !== undefined &&
+    options.idempotencyKey === undefined
+  ) {
+    options.idempotencyKey = req.headers["idempotency-key"];
+  }
+
+  const { job, created, originalJobId } = await jobService.replayJob(
+    req.params.id,
+    options
+  );
+
+  if (created) {
+    return res
+      .status(201)
+      .json({ data: job, originalJobId, replayed: true });
+  }
+
+  return res
+    .status(200)
+    .json({ data: job, originalJobId, idempotentReplay: true });
+}
+
 module.exports = {
   createJob,
   listJobs,
@@ -56,4 +85,5 @@ module.exports = {
   cancelJob,
   getJobAttempts,
   getDlqEntries,
+  replayJob,
 };
