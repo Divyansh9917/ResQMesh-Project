@@ -1,5 +1,6 @@
 const express = require("express");
 const cors = require("cors");
+const env = require("./config/env");
 const { pingDB } = require("./config/db");
 const { pingRedis } = require("./config/redis");
 const jobRoutes = require("./routes/jobRoutes");
@@ -8,25 +9,42 @@ const { errorHandler } = require("./middleware/errorHandler");
 
 const app = express();
 
-app.use(cors());
+function corsOrigin(origin, callback) {
+  // Allow non-browser requests (health pings, curl, server-to-server)
+  if (!origin) return callback(null, true);
+  const normalized = origin.replace(/\/+$/, "");
+  if (env.corsOrigins.includes(normalized)) {
+    return callback(null, true);
+  }
+  return callback(null, false);
+}
+
+app.use(
+  cors({
+    origin: corsOrigin,
+    methods: ["GET", "POST", "PATCH", "OPTIONS"],
+  })
+);
 app.use(express.json({ limit: "1mb" }));
 
 app.get("/health", async (req, res) => {
-  let mongoStatus = "down";
-  let redisStatus = "down";
+  const [mongoCheck, redisCheck] = await Promise.allSettled([
+    pingDB(),
+    pingRedis(),
+  ]);
 
-  try {
-    const ok = await pingDB();
-    mongoStatus = ok ? "up" : "down";
-  } catch (err) {
-    console.error("MongoDB health check failed:", err.message);
+  let mongoStatus = "down";
+  if (mongoCheck.status === "fulfilled" && mongoCheck.value) {
+    mongoStatus = "up";
+  } else if (mongoCheck.status === "rejected") {
+    console.error("MongoDB health check failed:", mongoCheck.reason?.message);
   }
 
-  try {
-    const ok = await pingRedis();
-    redisStatus = ok ? "up" : "down";
-  } catch (err) {
-    console.error("Redis health check failed:", err.message);
+  let redisStatus = "down";
+  if (redisCheck.status === "fulfilled" && redisCheck.value) {
+    redisStatus = "up";
+  } else if (redisCheck.status === "rejected") {
+    console.error("Redis health check failed:", redisCheck.reason?.message);
   }
 
   const allUp = mongoStatus === "up" && redisStatus === "up";

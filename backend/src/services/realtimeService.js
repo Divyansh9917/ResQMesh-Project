@@ -105,13 +105,14 @@ function initRealtime(httpServer) {
 
   io = new Server(httpServer, {
     cors: {
-      origin: Array.from(
-        new Set([
-          env.frontendUrl,
-          "http://localhost:3000",
-          "http://127.0.0.1:3000",
-        ])
-      ),
+      origin(origin, callback) {
+        if (!origin) return callback(null, true);
+        const normalized = origin.replace(/\/+$/, "");
+        if (env.corsOrigins.includes(normalized)) {
+          return callback(null, true);
+        }
+        return callback(null, false);
+      },
       methods: ["GET", "POST", "PATCH"],
     },
   });

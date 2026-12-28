@@ -26,8 +26,8 @@ async function start() {
     server = http.createServer(app);
     initRealtime(server);
 
-    server.listen(env.port, () => {
-      console.log(`ResQMesh API listening on port ${env.port}`);
+    server.listen(env.port, "0.0.0.0", () => {
+      console.log(`ResQMesh API listening on 0.0.0.0:${env.port}`);
     });
   } catch (err) {
     console.error("Failed to start server:", err);

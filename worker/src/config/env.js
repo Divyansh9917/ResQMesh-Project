@@ -9,8 +9,12 @@ module.exports = {
     process.env.MONGO_URI ||
     "mongodb://localhost:27017/resqmesh?directConnection=true",
   mongoDbName: process.env.MONGO_DB_NAME || "resqmesh",
+  redisUrl: (process.env.REDIS_URL || "").trim(),
   redisHost: process.env.REDIS_HOST || "localhost",
   redisPort: parseInt(process.env.REDIS_PORT, 10) || 6379,
+  redisUsername: process.env.REDIS_USERNAME || "",
+  redisPassword: process.env.REDIS_PASSWORD || "",
+  redisTls: String(process.env.REDIS_TLS || "").toLowerCase() === "true",
   workerId: process.env.WORKER_ID || `worker-${os.hostname()}`,
   blockMs: parseInt(process.env.BLOCK_MS, 10) || 2000,
   heartbeatIntervalMs: parseInt(process.env.HEARTBEAT_INTERVAL_MS, 10) || 3000,
